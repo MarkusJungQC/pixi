@@ -19,8 +19,8 @@ use crate::CondaPackageFormat;
 use crate::SourceBuildError;
 use crate::cache::markers::{SourceBuildArtifactsDir, SourceBuildWorkspacesDir};
 use crate::compute_data::{
-    HasAllowExecuteLinkScripts, HasAllowLinkOptions, HasIoConcurrencySemaphore, HasPackageCache,
-    HasPixiInstallReporter,
+    HasAllowExecuteLinkScripts, HasAllowLinkOptions, HasDownloadSemaphore,
+    HasIoConcurrencySemaphore, HasPackageCache, HasPixiInstallReporter,
 };
 use crate::install_pixi::{
     InstallPixiEnvironmentError, InstallPixiEnvironmentResult, InstallPixiEnvironmentSpec,
@@ -304,6 +304,9 @@ async fn install_inner(
         .with_link_options(data.allow_link_options());
     if let Some(io_semaphore) = data.io_concurrency_semaphore() {
         installer = installer.with_io_concurrency_semaphore(io_semaphore.clone());
+    }
+    if let Some(download_semaphore) = data.download_semaphore() {
+        installer = installer.with_concurrent_requests_semaphore(download_semaphore.clone());
     }
     if let Some(installed) = spec.installed.take() {
         installer = installer.with_installed_packages(installed);

@@ -12,7 +12,8 @@ use rattler::install::{Installer, InstallerError};
 use rattler_conda_types::{RepoDataRecord, Subdir, prefix::Prefix};
 
 use crate::compute_data::{
-    HasAllowExecuteLinkScripts, HasAllowLinkOptions, HasIoConcurrencySemaphore, HasPackageCache,
+    HasAllowExecuteLinkScripts, HasAllowLinkOptions, HasDownloadSemaphore,
+    HasIoConcurrencySemaphore, HasPackageCache,
 };
 use crate::install_pixi::reporter::WrappingInstallReporter;
 use pixi_compute_network::HasDownloadClient;
@@ -50,6 +51,9 @@ pub async fn install_binary_records(
 
     if let Some(io_semaphore) = data.io_concurrency_semaphore() {
         installer = installer.with_io_concurrency_semaphore(io_semaphore.clone());
+    }
+    if let Some(download_semaphore) = data.download_semaphore() {
+        installer = installer.with_concurrent_requests_semaphore(download_semaphore.clone());
     }
 
     if reinstall_all {

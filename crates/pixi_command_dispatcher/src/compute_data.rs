@@ -246,6 +246,24 @@ impl HasIoConcurrencySemaphore for DataStore {
     }
 }
 
+/// Newtype around the semaphore that bounds concurrent downloads. The same
+/// semaphore bounds repodata requests and package downloads, so a package
+/// response is only requested once it can be read and extracted.
+#[derive(Clone)]
+pub struct DownloadSemaphore(pub Arc<Semaphore>);
+
+/// Access the semaphore bounding concurrent downloads. Returns `None` when
+/// no semaphore was registered, treated as unbounded.
+pub trait HasDownloadSemaphore {
+    fn download_semaphore(&self) -> Option<&Arc<Semaphore>>;
+}
+
+impl HasDownloadSemaphore for DataStore {
+    fn download_semaphore(&self) -> Option<&Arc<Semaphore>> {
+        self.try_get::<DownloadSemaphore>().map(|s| &s.0)
+    }
+}
+
 /// Newtype around the semaphore that bounds concurrent backend source
 /// builds. Enforces the `max_concurrent_builds` limit from
 /// [`crate::Limits`].

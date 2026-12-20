@@ -2442,3 +2442,101 @@ amdgpu-arch = "*"
         );
     }
 }
+
+/// `concurrency.downloads` bounds the package downloads of an install, not
+/// only the repodata requests. The server holds every package response for a
+/// moment, so unbounded downloads would overlap far beyond the limit.
+#[tokio::test]
+#[cfg_attr(not(feature = "online_tests"), ignore)]
+async fn install_respects_concurrent_downloads_limit() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use axum::{Router, http::StatusCode, http::Uri, routing::get};
+
+    setup_tracing();
+
+    const PACKAGES: usize = 6;
+    const LIMIT: usize = 2;
+
+    let platform = Subdir::current().unwrap_or(Subdir::NoArch);
+    let mut db = MockRepoData::default();
+    for index in 0..PACKAGES {
+        db.add_package(
+            Package::build(format!("package-{index}"), "1")
+                .with_subdir(platform)
+                .with_materialize(true)
+                .finish(),
+        );
+    }
+    let channel_dir = TempDir::new().unwrap();
+    db.write_repodata(channel_dir.path()).await.unwrap();
+
+    // Serve the channel over HTTP and record how many package downloads are
+    // in flight at once. Local `file://` channels bypass the download limit.
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let router = Router::new().fallback(get({
+        let root = channel_dir.path().to_path_buf();
+        let in_flight = in_flight.clone();
+        let max_in_flight = max_in_flight.clone();
+        let downloads = downloads.clone();
+        move |uri: Uri| async move {
+            let Ok(bytes) = fs::read(root.join(uri.path().trim_start_matches('/'))).await else {
+                return Err(StatusCode::NOT_FOUND);
+            };
+            if uri.path().ends_with(".conda") {
+                downloads.fetch_add(1, Ordering::SeqCst);
+                let current = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                max_in_flight.fetch_max(current, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(bytes)
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let channel_url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let dependencies = (0..PACKAGES)
+        .map(|index| format!("package-{index} = \"*\""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pixi = PixiControl::from_manifest(&format!(
+        r#"
+        [workspace]
+        name = "concurrent-downloads"
+        channels = ["{channel_url}"]
+        platforms = ["{platform}"]
+
+        [dependencies]
+        {dependencies}
+        "#,
+    ))
+    .unwrap()
+    .with_network_access();
+
+    // An empty cache makes the install download every package.
+    let cache_dir = tempdir().unwrap();
+    temp_env::async_with_vars(
+        [("PIXI_CACHE_DIR", Some(cache_dir.path().to_str().unwrap()))],
+        async {
+            let mut install = pixi.install();
+            install.args.config.concurrent_downloads = Some(LIMIT);
+            install.await.expect("install should succeed");
+        },
+    )
+    .await;
+    server.abort();
+
+    assert_eq!(downloads.load(Ordering::SeqCst), PACKAGES);
+    let max_in_flight = max_in_flight.load(Ordering::SeqCst);
+    assert!(
+        max_in_flight <= LIMIT,
+        "{max_in_flight} package downloads were in flight at once, the limit is {LIMIT}"
+    );
+}

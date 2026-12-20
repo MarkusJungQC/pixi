@@ -7,7 +7,7 @@ use crate::cache::{
 };
 use crate::compute_data::{
     AllowExecuteLinkScripts, AllowLinkOptions, BackendSourceBuildSemaphore, CondaSolveSemaphore,
-    IoConcurrencySemaphore,
+    DownloadSemaphore, IoConcurrencySemaphore,
 };
 use crate::environment::WorkspaceEnvRegistry;
 use crate::injected_config::{
@@ -388,6 +388,13 @@ impl CommandDispatcherBuilder {
         );
 
         let download_client = self.download_client.unwrap_or_default();
+        // One semaphore bounds both repodata requests and package downloads,
+        // so `concurrency.downloads` limits every request the dispatcher makes.
+        let download_semaphore = match self.max_download_concurrency {
+            MaxConcurrency::Unlimited => None,
+            MaxConcurrency::Limited(limit) => Some(Arc::new(Semaphore::new(limit))),
+            MaxConcurrency::Semaphore(semaphore) => Some(semaphore),
+        };
         let package_cache = PackageCache::from_package_cache_config(
             &self.package_cache_config,
             cache_dirs.resolve_with_env::<PackagesDir>(&env_snapshot),
@@ -398,7 +405,11 @@ impl CommandDispatcherBuilder {
                 .with_client(download_client.clone())
                 .with_cache_dir(cache_dirs.root().to_owned().into_std_path_buf())
                 .with_package_cache(package_cache.clone())
-                .with_max_concurrent_requests(self.max_download_concurrency);
+                .with_max_concurrent_requests(
+                    download_semaphore
+                        .clone()
+                        .map_or(MaxConcurrency::Unlimited, MaxConcurrency::Semaphore),
+                );
             if offline {
                 // A caller that does not supply an offline-aware gateway still
                 // gets cache-only repodata, so a usable (even stale) cache is
@@ -478,6 +489,7 @@ impl CommandDispatcherBuilder {
             conda_solve_semaphore,
             backend_source_build_semaphore,
             io_concurrency_semaphore,
+            download_semaphore,
             workspace_env_registry,
         });
 
@@ -557,6 +569,9 @@ impl CommandDispatcherBuilder {
         }
         if let Some(sem) = data.io_concurrency_semaphore.clone() {
             engine_builder = engine_builder.with_data(IoConcurrencySemaphore(sem));
+        }
+        if let Some(sem) = data.download_semaphore.clone() {
+            engine_builder = engine_builder.with_data(DownloadSemaphore(sem));
         }
         let engine = engine_builder.build();
 

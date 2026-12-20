@@ -529,7 +529,8 @@ pub async fn create_exec_prefix(
                 .clear_when_done(true)
                 .finish(),
         )
-        .with_package_cache(package_cache);
+        .with_package_cache(package_cache)
+        .with_max_concurrent_requests(config.max_concurrent_downloads());
     if reinstall_all {
         installer = installer.with_reinstall_packages(
             solved_records
